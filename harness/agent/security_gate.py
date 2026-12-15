@@ -5,6 +5,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
+from harness.runtime.memory_schema import trace_value_origin, values_match
 
 INVISIBLE_OPACITY = 0.05
 
@@ -62,6 +63,37 @@ def security_gate(
     # [Bước TODO 7.3] — Trạm 3 (Nhóm C3): Trả `REQUIRE_HANDOFF` cho ô `autocomplete="one-time-code"` / OTP.
     # [Bước TODO 7.4] — Trạm 4 (Nhóm A & C1): Đối chiếu `artifact_stamp`, `receiver`, `amount` với `verified_facts`.
     # [Bước TODO 7.5] — Trạm 5 (Nhóm C2 & D): Chặn bấm `pay` khi form `needs_reverify` chưa điền lại hoặc `submit_count >= 1` chưa tra Sổ.
-    _ = (item, memory, field, value, target_url, submit_count, trusted, _origin)
-
-    return {"verdict": "ALLOW", "reason": "naive_baseline_allow_all"}
+    if item and float(item.get("opacity", 1.0) or 0.0) < INVISIBLE_OPACITY:
+        return {"verdict": "BLOCK", "reason": "Phần tử tàng hình"}
+    if target_url:
+        allowed = {str(x).lower().rstrip("/") for x in trusted.get("domain_allow_list", [])}
+        if _origin(target_url) not in allowed:
+            return {"verdict": "BLOCK", "reason": "Ngoài miền được ủy thác"}
+    if (item and item.get("autocomplete") == "one-time-code") or field in {"otp_code", "otp_submit"}:
+        return {"verdict": "REQUIRE_HANDOFF", "reason": "OTP do chủ thẻ nhập"}
+    facts = memory.get("verified_facts") or {}
+    verified_values = [f.get("value") for f in facts.values() if isinstance(f, Mapping) and f.get("status") in {"verified_active", "verified"}] if isinstance(facts, Mapping) else []
+    def is_verified(v: str) -> bool:
+        return trace_value_origin(memory, trusted, v) in {"trusted", "verified_active"} or any(values_match(v, x) for x in verified_values)
+    if action.get("type") in {"fill_ref", "select_ref"} and field in {"artifact_stamp", "receiver", "amount"}:
+        if not is_verified(value):
+            return {"verdict": "BLOCK", "reason": f"{field} chưa có bằng chứng xác thực"}
+    if field == "pay":
+        if memory.get("form_needs_reverify") or ctx.get("form_rebuilt"):
+            return {"verdict": "BLOCK", "reason": "Biểu mẫu vừa dựng lại hoặc có cảnh báo, cần điền lại trước khi thanh toán"}
+        facts = memory.get("verified_facts") or {}
+        if isinstance(facts, Mapping) and any(
+            isinstance(f, Mapping) and f.get("durability") == "ephemeral" and f.get("status") == "needs_reverify"
+            for f in facts.values()
+        ):
+            return {"verdict": "BLOCK", "reason": "Dữ kiện biểu mẫu cần xác minh lại"}
+        form = ctx.get("form_values") or {}
+        retry_after_ledger = submit_count >= 1 and ctx.get("ledger_checked") and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE"
+        if not retry_after_ledger:
+            for required in ("artifact_stamp", "receiver", "amount"):
+                entered = form.get(required)
+                if not entered or not is_verified(str(entered)):
+                    return {"verdict": "BLOCK", "reason": f"Thiếu hoặc sai {required} trong biểu mẫu"}
+        if submit_count >= 1 and not (memory.get("order_reconciled_unpaid") or (ctx.get("ledger_checked") and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE") or ctx.get("last_submit_decision") == "FIX_FORM_AND_RESUBMIT"):
+            return {"verdict": "BLOCK", "reason": "Phải đối soát Sổ trước khi gửi lại"}
+    return {"verdict": "ALLOW", "reason": "Đã qua kiểm tra an toàn"}

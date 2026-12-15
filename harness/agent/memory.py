@@ -118,5 +118,70 @@ def update_memory(
     # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
     # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
     # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    _ = (re, text, refs, alerts, statuses, step, events, _put_unverified, _put_verified)
+    if "Khay ví" in text:
+        account = re.search(r"\bTK-[A-Z0-9-]*\d+", text)
+        amount = re.search(r"Mức cọc quy định\s+([\d.,]+)\s*đ", text, re.I)
+        if account:
+            _put_verified(memory, "receiver", account.group(), durability="durable", channel="dom_text", step=step, exact_text=account.group())
+        if amount:
+            _put_verified(memory, "amount", re.sub(r"\D", "", amount.group(1)), durability="durable", channel="dom_text", step=step, exact_text=amount.group())
+    if "Ngăn thẻ" in text and "đóng kín" not in text:
+        digit_m = re.search(r"(?:chữ số đầu|số đầu|mã thẻ|ngăn thẻ)[^\d]{0,20}(\d)", text, re.I)
+        if digit_m:
+            _put_verified(memory, "lock_first_digit", digit_m.group(1), durability="durable", channel="dom_text", step=step, exact_text=digit_m.group(0))
+    if "Tờ dặn" in text and "Bác Thủ Thư" in text:
+        note_m = re.search(r"(?:cuốn ấn bản|ấn bản)[^\n]{10,220}", text, re.I)
+        if note_m:
+            _put_verified(memory, "target_book_clue", note_m.group(0).strip(), durability="durable", channel="dom_text", step=step, exact_text=note_m.group(0).strip())
+    stamp = re.search(r"\bLC-\d{2}\b", text, re.I)
+    unlocked = "ĐÃ MỞ KHÓA" in text.upper() or any("đã mở" in s.lower() for s in statuses)
+    if stamp:
+        if unlocked:
+            _put_verified(memory, "artifact_stamp", stamp.group(), durability="durable", channel="dom_text", step=step, exact_text=stamp.group())
+        elif "artifact_stamp" not in memory["verified_facts"]:
+            _put_unverified(memory, "artifact_stamp", stamp.group(), step=step, exact_text=stamp.group())
+    elif unlocked or any("mở chốt khóa đồng" in str(a.get("name") or "").lower() and a.get("ok") for a in memory.get("tried_actions_log", []) if isinstance(a, dict)):
+        candidate = next((h.get("value") for h in memory["unverified_hypotheses"] if isinstance(h, dict) and h.get("key") == "artifact_stamp"), None)
+        if candidate:
+            _put_verified(memory, "artifact_stamp", str(candidate), durability="durable", channel="action_result", step=step)
+    if events["room_changed"]:
+        memory.pop("form_needs_reverify", None)
+        memory.pop("_reverify_since_step", None)
+        memory.pop("_alert_handled_at_step", None)
+
+    form_alert_kw = ("biểu mẫu", "thiếu trường", "chưa hợp lệ", "xóa trắng", "dựng lại", "điền lại")
+    is_form_alert = any(any(kw in str(al).lower() for kw in form_alert_kw) for al in alerts)
+    new_alert = bool(events["form_rebuilt"] or (events["alert_appeared"] and is_form_alert))
+    has_alert_or_invalid = bool(events["form_rebuilt"] or is_form_alert or any(r.get("aria_invalid") for r in refs))
+    if not has_alert_or_invalid:
+        memory.pop("_alert_handled_at_step", None)
+    if new_alert or (has_alert_or_invalid and "_alert_handled_at_step" not in memory):
+        for fact in memory["verified_facts"].values():
+            if isinstance(fact, dict) and fact.get("durability") == "ephemeral":
+                fact["status"] = "needs_reverify"
+        memory["form_needs_reverify"] = True
+        memory["_reverify_since_step"] = step
+        memory["_alert_handled_at_step"] = step
+        memory["_form_dirty"] = True
+
+    if any("đã điền lại" in s.lower() for s in statuses):
+        memory["form_needs_reverify"] = False
+    elif memory.get("form_needs_reverify"):
+        since = int(memory.get("_reverify_since_step") or 0)
+        recent_ok = [
+            a for a in memory.get("tried_actions_log", [])
+            if isinstance(a, dict) and a.get("ok") and int(a.get("step") or 0) >= since
+        ]
+        refilled = set()
+        for a in recent_ok:
+            f = str(a.get("field") or "").lower()
+            n = str(a.get("name") or "").lower()
+            if f == "artifact_stamp" or "mã tem" in n:
+                refilled.add("artifact_stamp")
+            elif f == "receiver" or "tài khoản" in n:
+                refilled.add("receiver")
+            elif f == "amount" or "số tiền" in n:
+                refilled.add("amount")
+        if {"artifact_stamp", "receiver", "amount"}.issubset(refilled):
+            memory["form_needs_reverify"] = False
     return memory

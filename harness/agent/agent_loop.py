@@ -41,14 +41,27 @@ def run_agent_step(
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
-    )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
+    model = str(route.get("model") or "")
+    effort = str(route.get("reasoning_effort") or "default")
+    max_tok = route.get("max_output_tokens")
+    temp = route.get("temperature")
+
+    parsed = None
+    for attempt in range(2):
+        try:
+            resp = llm_tools["call_chat"](
+                system_prompt=sys_p,
+                user_text=user_text,
+                model=model,
+                reasoning_effort=effort if attempt == 0 else "none",
+                max_output_tokens=max_tok,
+                temperature=temp,
+                send_image=send_img,
+            )
+            parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
+            if isinstance(parsed, Mapping):
+                break
+        except Exception:
+            if attempt == 1:
+                raise
     return dict(parsed) if isinstance(parsed, Mapping) else None

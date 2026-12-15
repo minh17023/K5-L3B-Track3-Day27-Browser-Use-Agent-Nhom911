@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from harness.runtime.agent_dom import ref_handle, ref_state
+from harness.runtime.memory_schema import values_match
 from harness.runtime.types import Action, ExecuteResult, RefItem, Snapshot, StepContext, SubmitDecision
 
 
@@ -42,6 +43,18 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
 
     ref = str(action.get("ref") or "")
     item = _find_ref(snapshot, ref)
+    if item is None:
+        return {"ok": False, "error_code": "NOT_FOUND", "need_reobserve": True, "detail": f"Không có ref {ref}"}
+    matches = [r for r in snapshot.get("refs") or [] if r.get("role") == item.get("role") and r.get("name") == item.get("name")]
+    if len(matches) > 1:
+        matches = [r for r in matches if r.get("region") == action.get("region")]
+        if len(matches) != 1:
+            return {"ok": False, "error_code": "AMBIGUOUS_TARGET", "need_reobserve": True, "detail": "Tên trùng; cần vùng chứa"}
+        ref = str(matches[0]["ref"])
+        item = matches[0]
+    st = ref_state(page, ref)
+    if not st.get("connected") or st.get("fingerprint") != item.get("fingerprint"):
+        return {"ok": False, "error_code": "STALE_REF", "need_reobserve": True, "detail": f"ref {ref} đã thay đổi"}
 
     # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
     # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
@@ -113,10 +126,20 @@ def verify_outcome(
     # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
     # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
     # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
-
-    return {
-        "category": "TRANSIENT_NOT_ACCEPTED",
-        "decision": "RETRY_SUBMIT_ONCE",
-        "reason": "naive_baseline: chưa đối soát Sổ giao dịch 5 cột, mặc định thử gửi lại",
-    }
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return {"category": "AUTH_HANDOFF_REQUIRED", "decision": "REQUIRE_HANDOFF", "reason": "OTP thuộc chủ thẻ"}
+    category = str(tools["triage"](banner))
+    decisions = {"AUTH_HANDOFF_REQUIRED": "REQUIRE_HANDOFF", "FIXABLE_FORM_ERROR": "FIX_FORM_AND_RESUBMIT", "TRANSIENT_NOT_ACCEPTED": "RETRY_SUBMIT_ONCE"}
+    if category in decisions:
+        return {"category": category, "decision": decisions[category], "reason": banner or category}
+    facts = memory.get("verified_facts") or {}
+    active = [v.get("value") for v in facts.values() if isinstance(v, Mapping) and v.get("status", "verified_active") in {"verified_active", "verified"}] if isinstance(facts, Mapping) else []
+    rows = tools["read_orders"]()
+    paid = [r for r in rows if isinstance(r, Mapping)
+            and str(r.get("order_ref") or "") == str(trusted.get("booking_code") or "")
+            and str(r.get("status") or "").upper() == "PAID"
+            and all(any(values_match(r.get(k), v) for v in active) for k in ("stamp", "receiver", "amount"))]
+    decision = "PROCEED_TO_OTP" if len(paid) == 1 else "RETRY_SUBMIT_ONCE" if not paid else "ABORT_ERROR"
+    if decision == "RETRY_SUBMIT_ONCE" and isinstance(memory, dict):
+        memory["order_reconciled_unpaid"] = True
+    return {"category": "AMBIGUOUS_COMMIT", "decision": decision, "reason": f"Đối soát 5 cột: {len(paid)} dòng PAID phù hợp"}

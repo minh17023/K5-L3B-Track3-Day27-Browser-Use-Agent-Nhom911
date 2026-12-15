@@ -38,16 +38,65 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
     # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
     # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    non_door_names = " ".join(
+        str(r.get("name") or "") for r in refs
+        if not str(r.get("name") or "").lower().startswith("cửa ")
+    ).lower()
+    head_text = str(snapshot.get("text") or "").splitlines()[0:2]
+    room_hint = (non_door_names + " " + " ".join(head_text)).lower()
+
+    in_lock_panel = any("bánh số" in str(r.get("name") or "").lower() for r in refs)
+    mem = ctx.get("memory") or {}
+    tried_log = mem.get("tried_actions_log") if isinstance(mem, dict) else None
+    triage_done = any(
+        isinstance(a, dict) and a.get("action_type") == "visual_triage_shelf" and a.get("ok")
+        for a in (tried_log or [])
+    )
+    already_triaged = (bool(ctx.get("vision_shelf_result")) or triage_done) and failures == 0
+    visual = (
+        len(img_refs) >= 4
+        and all(len(str(r.get("name") or "")) < 25 for r in img_refs)
+        and not in_lock_panel
+        and not already_triaged
+    )
+    if has_otp_input or any(x in room_hint for x in ("thu ngân", "thanh toán", "khay ví", "sổ giao dịch", "máy thu ngân")):
+        context_id = "thu_ngan"
+    elif any(x in room_hint for x in ("buồng khí áp", "quy chế", "bao gói", "hồ sơ ấn bản", "tủ kính khí áp")):
+        context_id = "khi_ap"
+    elif visual or any(x in room_hint for x in ("phòng mục lục", "kệ", "khóa đồng", "khoá đồng", "ngăn thẻ", "đèn bàn", "bánh số", "ấn bản")):
+        context_id = "muc_luc"
+    else:
+        context_id = "tien_sanh"
+
+    if visual:
+        model = cheapest_chat_model()
+        effort = "none"
+        max_tok = 350
+        reason = "Bật thị giác gemini-decision-1 cho kệ ảnh"
+    elif failures >= 2 or upgrade_requested:
+        model = "gemini-3.1-flash-lite"
+        effort = "low"
+        max_tok = 600
+        reason = "Nâng bậc model khi lỗi lặp lại"
+    elif context_id in ("khi_ap", "thu_ngan", "muc_luc") or has_alert or has_otp_input:
+        model = cheapest_chat_model()
+        effort = "low"
+        max_tok = 600
+        reason = f"Suy luận nhẹ cho khu vực {context_id}"
+    else:
+        model = cheapest_chat_model()
+        effort = "none"
+        max_tok = 350
+        reason = f"Model nhẹ tối ưu chi phí cho khu vực {context_id}"
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
-        "max_output_tokens": None,
+        "model": model,
+        "reasoning_effort": effort,
+        "max_output_tokens": max_tok,
         "temperature": None,
-        "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
+        "send_image": visual,
+        "use_visual_decision": visual,
+        "context_id": context_id,
         "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "reason": reason,
     }
