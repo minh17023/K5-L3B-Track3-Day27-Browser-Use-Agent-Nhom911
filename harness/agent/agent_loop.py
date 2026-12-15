@@ -47,11 +47,19 @@ def run_agent_step(
     temp = route.get("temperature")
 
     parsed = None
+    page_text = str(snapshot.get("text") or "").lower()
+    explicitly_locked = any(
+        marker in page_text for marker in ("vẫn khoá", "vẫn khóa", "chưa hoàn thành")
+    )
     for attempt in range(2):
         try:
             resp = llm_tools["call_chat"](
                 system_prompt=sys_p,
-                user_text=user_text,
+                user_text=(
+                    user_text
+                    if attempt == 0 else
+                    user_text + "\nLượt trước chưa cho hành động hợp lệ. Nếu trang nói cửa vẫn khóa hoặc mục tiêu chưa hoàn thành, không trả done; hãy thao tác tiếp dựa trên refs hiện tại."
+                ),
                 model=model,
                 reasoning_effort=effort if attempt == 0 else "none",
                 max_output_tokens=max_tok,
@@ -60,6 +68,9 @@ def run_agent_step(
             )
             parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
             if isinstance(parsed, Mapping):
+                if str(parsed.get("type") or "").lower() == "done" and explicitly_locked:
+                    parsed = None
+                    continue
                 break
         except Exception:
             if attempt == 1:

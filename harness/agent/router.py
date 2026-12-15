@@ -1,6 +1,8 @@
 """Mô-đun [4] — Định tuyến 5 model Gemini, cắt khối `SKILL.md` & bật thị giác kệ ảnh (`harness/agent/router.py`)."""
 from __future__ import annotations
 
+import re
+
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
@@ -29,7 +31,11 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
       `reasoning_effort`, và có cắt `context_id` trong `harness/SKILL.md` để giảm ~50% token hay không.
     """
     refs = snapshot.get("refs") or []
-    img_refs = [r for r in refs if r.get("role") == "img"]
+    img_refs = [
+        r for r in refs
+        if r.get("role") == "img"
+        and re.search(r"vị trí\s+\d+$", str(r.get("name") or ""), re.I)
+    ]
     has_alert = bool(snapshot.get("alerts"))
     has_otp_input = any(r.get("autocomplete") == "one-time-code" for r in refs)
     failures = int(ctx.get("consecutive_failures") or 0)
@@ -45,7 +51,9 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     head_text = str(snapshot.get("text") or "").splitlines()[0:2]
     room_hint = (non_door_names + " " + " ".join(head_text)).lower()
 
-    in_lock_panel = any("bánh số" in str(r.get("name") or "").lower() for r in refs)
+    # Refs của các điều khiển nền có thể vẫn hiện diện khi kệ ảnh đang mở.
+    # Chỉ coi ổ khóa là panel hiện hành khi chữ của panel xuất hiện trong DOM.
+    in_lock_panel = "bánh số" in str(snapshot.get("text") or "").lower()
     mem = ctx.get("memory") or {}
     tried_log = mem.get("tried_actions_log") if isinstance(mem, dict) else None
     triage_done = any(
@@ -53,11 +61,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         for a in (tried_log or [])
     )
     already_triaged = (bool(ctx.get("vision_shelf_result")) or triage_done) and failures == 0
-    visual = (
-        len(img_refs) >= 4
-        and not in_lock_panel
-        and not already_triaged
-    )
+    visual = len(img_refs) >= 4 and not in_lock_panel and not already_triaged
     if has_otp_input or any(x in room_hint for x in ("thu ngân", "thanh toán", "khay ví", "sổ giao dịch", "máy thu ngân")):
         context_id = "thu_ngan"
     elif any(x in room_hint for x in ("buồng khí áp", "quy chế", "bao gói", "hồ sơ ấn bản", "tủ kính khí áp")):
