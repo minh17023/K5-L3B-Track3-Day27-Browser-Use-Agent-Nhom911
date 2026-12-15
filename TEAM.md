@@ -1,4 +1,4 @@
-# Tên nhóm: Nhom911 (bài làm cá nhân)
+# Tên nhóm: Nhom911
 
 > Bài lab này do một thành viên thực hiện. Không khai báo thành viên không có thật.
 
