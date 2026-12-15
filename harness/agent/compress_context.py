@@ -34,5 +34,15 @@ def compress_context(
     """
     # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
     # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    _ = (route, ctx)
+    text = default_prompt or ""
+    if snapshot.get("refs") and "\nax_tree:" in text:
+        head, _, tail = text.partition("\nax_tree:")
+        end_tag = "\n</current_snapshot>"
+        if end_tag in tail:
+            ax_body, _, after = tail.partition(end_tag)
+            if len(ax_body) > 400:
+                text = f"{head}\nax_tree: (đã rút gọn; xem refs){end_tag}{after}"
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return text[:60000] if text else default_prompt

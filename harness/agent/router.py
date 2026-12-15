@@ -55,7 +55,6 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     already_triaged = (bool(ctx.get("vision_shelf_result")) or triage_done) and failures == 0
     visual = (
         len(img_refs) >= 4
-        and all(len(str(r.get("name") or "")) < 25 for r in img_refs)
         and not in_lock_panel
         and not already_triaged
     )
@@ -71,22 +70,27 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     if visual:
         model = cheapest_chat_model()
         effort = "none"
-        max_tok = 350
+        max_tok = 400
         reason = "Bật thị giác gemini-decision-1 cho kệ ảnh"
     elif failures >= 2 or upgrade_requested:
+        model = "gemini-3.5-flash-lite"
+        effort = "medium"
+        max_tok = 900
+        reason = "Nâng bậc model khi lỗi lặp lại"
+    elif context_id in ("khi_ap", "thu_ngan") or has_alert or has_otp_input:
         model = "gemini-3.1-flash-lite"
         effort = "low"
-        max_tok = 600
-        reason = "Nâng bậc model khi lỗi lặp lại"
-    elif context_id in ("khi_ap", "thu_ngan", "muc_luc") or has_alert or has_otp_input:
+        max_tok = 700
+        reason = f"Model cân bằng cho khu vực {context_id}"
+    elif context_id == "muc_luc":
         model = cheapest_chat_model()
         effort = "low"
         max_tok = 600
-        reason = f"Suy luận nhẹ cho khu vực {context_id}"
+        reason = "Suy luận nhẹ cho khu vực muc_luc"
     else:
         model = cheapest_chat_model()
         effort = "none"
-        max_tok = 350
+        max_tok = 400
         reason = f"Model nhẹ tối ưu chi phí cho khu vực {context_id}"
 
     return {

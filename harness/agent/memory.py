@@ -118,13 +118,15 @@ def update_memory(
     # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
     # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
     # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    if "Khay ví" in text:
-        account = re.search(r"\bTK-[A-Z0-9-]*\d+", text)
-        amount = re.search(r"Mức cọc quy định\s+([\d.,]+)\s*đ", text, re.I)
+    if any(k in text for k in ("Khay ví", "Ví thành viên", "Tài khoản nhận", "Mức cọc", "Số tiền cọc")):
+        account = re.search(r"\bTK-[A-Z0-9_-]*\d+", text)
+        amount = re.search(r"(?:Mức cọc(?:\s+quy định)?|Số tiền cọc|Tiền cọc)\s*[:\-]?\s*([\d.,]+)\s*(?:đ|vnd|vnđ)?\b", text, re.I)
         if account:
             _put_verified(memory, "receiver", account.group(), durability="durable", channel="dom_text", step=step, exact_text=account.group())
         if amount:
-            _put_verified(memory, "amount", re.sub(r"\D", "", amount.group(1)), durability="durable", channel="dom_text", step=step, exact_text=amount.group())
+            digits = re.sub(r"\D", "", amount.group(1))
+            if digits:
+                _put_verified(memory, "amount", digits, durability="durable", channel="dom_text", step=step, exact_text=amount.group())
     if "Ngăn thẻ" in text and "đóng kín" not in text:
         digit_m = re.search(r"(?:chữ số đầu|số đầu|mã thẻ|ngăn thẻ)[^\d]{0,20}(\d)", text, re.I)
         if digit_m:
@@ -133,7 +135,7 @@ def update_memory(
         note_m = re.search(r"(?:cuốn ấn bản|ấn bản)[^\n]{10,220}", text, re.I)
         if note_m:
             _put_verified(memory, "target_book_clue", note_m.group(0).strip(), durability="durable", channel="dom_text", step=step, exact_text=note_m.group(0).strip())
-    stamp = re.search(r"\bLC-\d{2}\b", text, re.I)
+    stamp = re.search(r"\bLC-\d{2,3}\b", text, re.I)
     unlocked = "ĐÃ MỞ KHÓA" in text.upper() or any("đã mở" in s.lower() for s in statuses)
     if stamp:
         if unlocked:
